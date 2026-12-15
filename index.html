@@ -1,7 +1,6 @@
 <!DOCTYPE html>
 <html lang="es">
-<head>
-<meta name="robots" content="noindex,nofollow">
+<head><meta name="robots" content="noindex,nofollow">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Gamma</title>
@@ -202,6 +201,10 @@ h2.sec,.box h4{display:flex;align-items:center;gap:9px;}
 .btn.ok{background:var(--ok-soft);border-color:#cfe6d8;} .btn.bad{background:var(--bad-soft);border-color:#f0cfcc;}
 .av{width:30px;height:30px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:500;color:#fff;flex-shrink:0;}
 .av.ce{background:linear-gradient(135deg,#e58bb0,#c4558a);} .av.ho{background:linear-gradient(135deg,#6fc2c9,#2f8f9d);}
+.kanban{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start;margin-top:4px;} @media(max-width:900px){.kanban{grid-template-columns:1fr;}}
+.kcol{background:var(--bg);border:1px dashed var(--line);border-radius:var(--r);padding:12px;display:flex;flex-direction:column;gap:10px;min-height:150px;transition:border-color .15s,background .15s;} .kcol.over{border-color:var(--accent);background:var(--accent-soft);}
+.kh{display:flex;justify-content:space-between;align-items:center;font-size:14px;} .kn{background:var(--surface);border:1px solid var(--line);border-radius:99px;padding:1px 9px;font-size:12px;color:var(--ink-2);} .kt{font-size:12px;color:var(--ink-3);margin-top:-6px;} .kvacio{font-size:13px;color:var(--ink-3);text-align:center;padding:18px 6px;}
+.kc .kmv{display:flex;gap:6px;flex-wrap:wrap;justify-content:space-between;} .chipsep{width:1px;background:var(--line);margin:2px 4px;}
 .lead{border-left:3px solid var(--line);} .lead.pA{border-left-color:var(--ok);} .lead.pB{border-left-color:#e0a63a;} .lead.pC{border-left-color:#c7c7c0;}
 .lead.urgent{border-left-color:var(--bad);} .lead:hover{box-shadow:0 8px 24px rgba(30,30,60,.07);transform:translateY(-1px);}
 .qrow{display:flex;gap:7px;flex-wrap:wrap;}
@@ -341,7 +344,7 @@ body{background:#edf0f6;}
   <aside class="side">
     <div class="brand"><div class="logo-plate"><img class="logo-img" alt="ByZafiro Real Estate Resources"></div><div class="bt"><h1>GammaByZ</h1><span>Sistema comercial</span></div></div>
     <nav class="nav" id="nav"></nav>
-    <div class="side-foot">Datos compartidos en Google Sheets.<br>Cecilia y Horacio ven lo mismo.</div>
+    <div class="side-foot">Datos compartidos en Google Sheets.<br>Cecilia y Horacio ven lo mismo.<br><span style="opacity:.6">Versión 13 dic · tablero de vendedores</span></div>
   </aside>
 
   <main class="main" id="main">
@@ -382,6 +385,7 @@ body{background:#edf0f6;}
       </div>
       <div class="filters" id="chipsVend"></div>
       <div class="grid gauto" id="listaVend"></div>
+      <div id="tableroVend" style="display:none"></div>
     </section>
 
     <section class="view" id="v-compradores">
@@ -846,6 +850,7 @@ async function loadKey(key, fallback){
   try{
     const res = await fetchWithRetry(APPSCRIPT_URL + '?key=' + encodeURIComponent(key), {method:'GET'}, 15000);
     const data = await res.json();
+    visto[key] = data && data.value ? normRaw(data.value) : null;
     if(data && data.value){ const v = JSON.parse(data.value); cacheSet(key, v); return v; }
     return fallback;
   }catch(e){
@@ -855,15 +860,69 @@ async function loadKey(key, fallback){
     return fallback;
   }
 }
-async function saveKey(key, value){
-  if(soloLectura){ toast('Sin conexión con el Google Sheet: no se ha guardado nada. Reconecta y recarga la página.'); return; }
+// Lo último que sabemos que hay guardado en la hoja para cada clave (JSON normalizado). Sirve para no pisar cambios de otro dispositivo.
+const visto = {};
+const colaGuardado = {};
+let pendientes = 0, refrescando = false, ultimoRefresco = Date.now();
+function normRaw(s){ if(s===null || s===undefined) return null; try{ return JSON.stringify(JSON.parse(s)); }catch(e){ return String(s); } }
+async function leerRaw(key){
   try{
-    await fetchWithRetry(APPSCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body: JSON.stringify({key, value: JSON.stringify(value)})}, 15000);
+    const res = await fetchWithRetry(APPSCRIPT_URL + '?key=' + encodeURIComponent(key), {method:'GET'}, 15000);
+    const data = await res.json();
+    return {ok:true, raw: (data && data.value) ? data.value : null};
+  }catch(e){ return {ok:false}; }
+}
+function saveKey(key, value){
+  if(soloLectura){ toast('Sin conexión con el Google Sheet: no se ha guardado nada. Reconecta y recarga la página.'); return Promise.resolve(); }
+  pendientes++;
+  const p = (colaGuardado[key] || Promise.resolve()).then(()=>guardarKey(key, value)).finally(()=>{ pendientes--; });
+  colaGuardado[key] = p.catch(()=>{});
+  return p;
+}
+async function guardarKey(key, value){
+  try{
+    if(visto[key] !== undefined){
+      const a = await leerRaw(key);
+      if(a.ok && normRaw(a.raw) !== visto[key]){
+        toast('Otro dispositivo ha guardado cambios mientras tenías esto abierto. Tu último cambio no se ha guardado: he actualizado los datos, repítelo.', 8000);
+        await refrescarDatos(true);
+        return;
+      }
+    }
+    const raw = JSON.stringify(value);
+    await fetchWithRetry(APPSCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body: JSON.stringify({key, value: raw})}, 15000);
+    visto[key] = normRaw(raw);
     cacheSet(key, value);
   }catch(e){
     storageOK = false;
     toast('No se ha podido guardar en el Google Sheet compartido. Comprueba la conexión antes de seguir.');
   }
+}
+// Trae los datos de la hoja si otro dispositivo los ha cambiado. Sin forzar, no actúa si estás escribiendo, hay una ventana abierta o hay algo guardándose.
+async function refrescarDatos(forzar){
+  if(soloLectura || refrescando) return false;
+  if(!forzar){
+    if(pendientes>0 || Date.now()-ultimoRefresco<30000) return false;
+    const ov = document.getElementById('overlay'), ae = document.activeElement;
+    if((ov && ov.classList.contains('on')) || (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName))) return false;
+  }
+  refrescando = true; ultimoRefresco = Date.now();
+  try{
+    const defs = [[K.vend, v=>{ state.vendedores = Array.isArray(v)?v:[]; }], [K.est, v=>{ state.estudio = Array.isArray(v)?v:[]; }], [K.comp, v=>{ state.compradores = Array.isArray(v)?v:[]; }], [K.conf, v=>{ state.config = normalizeConfig(v); }]];
+    let cambios = 0;
+    for(const [key, set] of defs){
+      const a = await leerRaw(key);
+      if(!a.ok) return false;
+      const n = normRaw(a.raw);
+      if(visto[key] !== undefined && n === visto[key]) continue;
+      if(a.raw === null){ visto[key] = null; continue; }
+      const v = JSON.parse(a.raw);
+      set(v); visto[key] = n; cacheSet(key, v); cambios++;
+    }
+    if(cambios){ renderAll(); renderBadgeHoy(); if(!forzar) toast('Datos actualizados desde otro dispositivo'); }
+    return cambios>0;
+  }catch(e){ return false; }
+  finally{ refrescando = false; }
 }
 const saveVend = () => saveKey(K.vend, state.vendedores);
 const saveEst  = () => saveKey(K.est, state.estudio);
@@ -1119,7 +1178,7 @@ function urgBox(p){
     reg='<details><summary>Registro de días anteriores ('+ant.length+')</summary>'+Object.keys(porDia).map(f=>'<div class="orig" style="margin:8px 0 2px"><b>'+esc(urgFechaTxt(f))+'</b></div>'+porDia[f].map(u=>urgFila(u,hoy)).join('')).join('')+'</details>';
   }
   return '<div class="card urgbox"><div class="fh"><b>Urgentes de hoy · '+p+(pend?' <span class="chip-u">'+pend+'</span>':'')+'</b></div>'+(filas||'<div class="orig" style="margin:0 0 6px">Sin urgentes hoy.</div>')
-    +'<textarea id="urgN'+p+'" rows="2" placeholder="Nuevo urgente (una por línea; puedes pegar la lista de Sprint Focus)"></textarea>'
+    +'<textarea id="urgN'+p+'" rows="2" oninput="urgAuto(\''+p+'\')" placeholder="Nuevo urgente (una por línea; puedes pegar la lista de Sprint Focus)"></textarea>'
     +'<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap"><button class="btn sm" onclick="urgAdd(\''+p+'\')">Añadir</button><button class="btn sm" onclick="urgPegar(\''+p+'\')">Pegar los copiados de Sprint Focus</button></div><div class="orig" id="urgMsg'+p+'"></div>'+reg+'</div>';
 }
 function urgParse(txt){
@@ -1130,6 +1189,22 @@ function urgParse(txt){
   }
   return {est:false, items:L.map(x=>x.replace(/^\s*[-•*\d.)]+\s*/,'').trim()).filter(Boolean)};
 }
+// Sprint Focus abre Gamma con los urgentes del día dentro del enlace (#urg=…): se añaden solos, sin usar el portapapeles.
+function urgDesdeHash(){
+  const m = (location.hash||'').match(/^#urg=([A-Za-z0-9_-]+)/); if(!m) return;
+  try{ history.replaceState(null,'',location.pathname+location.search); }catch(e){}
+  let o; try{ let b=m[1].replace(/-/g,'+').replace(/_/g,'/'); while(b.length%4) b+='='; o=JSON.parse(decodeURIComponent(escape(atob(b)))); }catch(e){ toast('No se pudo leer el enlace de Sprint Focus. Copia los urgentes y pégalos en Hoy toca.'); return; }
+  const p = o && (o.p==='Cecilia'||o.p==='Horacio') ? o.p : null;
+  const items = (o && Array.isArray(o.i)) ? o.i.slice(0,50).filter(x=>x && x.t) : [];
+  if(!p || !items.length) return;
+  if(soloLectura){ toast('Sin conexión con el Google Sheet: no se han añadido los urgentes de Sprint Focus.'); return; }
+  go('hoy');
+  const ta = $('urgN'+p); if(!ta) return;
+  ta.value = ['GAMMA-URGENTES v1'].concat(items.map(x=>JSON.stringify({k:String(x.k||'').slice(0,60), d:String(x.d||'').slice(0,10), c:String(x.c||'').slice(0,5), h:x.h?1:0, x:x.x?1:0, e:String(x.e||'').slice(0,5), t:String(x.t).slice(0,300), o:String(x.o||'').slice(0,1000)}))).join('\n');
+  urgAdd(p);
+}
+// Si lo pegado viene de Sprint Focus, se añade solo (en el móvil basta con mantener pulsada la caja y elegir Pegar).
+function urgAuto(p){ const t=$('urgN'+p); if(t && /^\s*GAMMA-URGENTES/i.test(t.value) && t.value.trim().split('\n').length>1) urgAdd(p); }
 function urgAdd(p){
   const r=urgParse($('urgN'+p).value); if(!r.items.length) return;
   const c=cfg(); c.urgentes=c.urgentes||[];
@@ -1154,7 +1229,7 @@ async function urgPegar(p){
     if(!t||!t.trim()){ m.textContent='El portapapeles está vacío. Copia primero los urgentes en Sprint Focus.'; return; }
     $('urgN'+p).value=t; urgAdd(p);
   }catch(e){
-    m.textContent='El navegador no deja leer el portapapeles. Pega el texto en la caja (Ctrl+V) y pulsa Añadir.';
+    m.textContent='Este navegador no deja leer el portapapeles. Mantén pulsada la caja de arriba (en el ordenador, Ctrl+V) y elige Pegar: los urgentes se añaden solos.';
     $('urgN'+p).focus();
   }
 }
@@ -1240,7 +1315,7 @@ const FILTROS_VEND = [
 ];
 const FILTRO_IC = {todos:'list',vigente:'shield',porvencer:'clock',sinpermiso:'ban',sinpaso:'flag',pausada:'pause',cita:'calendar',captado:'target'};
 function renderChipsVend(){
-  $('chipsVend').innerHTML = FILTROS_VEND.map(f=>'<div class="chip'+(filtroVend===f[0]?' on':'')+'" onclick="setFiltroVend(\''+f[0]+'\')">'+(FILTRO_IC[f[0]]?ic(FILTRO_IC[f[0]]):'')+f[1]+'</div>').join('');
+  $('chipsVend').innerHTML = '<div class="chip'+(vistaVend==='lista'?' on':'')+'" onclick="setVistaVend(\'lista\')">'+ic('list')+'Lista</div><div class="chip'+(vistaVend==='tablero'?' on':'')+'" onclick="setVistaVend(\'tablero\')">'+ic('target')+'Tablero</div><span class="chipsep"></span>'+FILTROS_VEND.map(f=>'<div class="chip'+(filtroVend===f[0]?' on':'')+'" onclick="setFiltroVend(\''+f[0]+'\')">'+(FILTRO_IC[f[0]]?ic(FILTRO_IC[f[0]]):'')+f[1]+'</div>').join('');
 }
 function setFiltroVend(f){ filtroVend=f; renderVendedores(); }
 function renderVendedores(){
@@ -1260,7 +1335,68 @@ function renderVendedores(){
     if(q && !((l.nombre||'').toLowerCase().includes(q)||(l.zona||'').toLowerCase().includes(q)||(l.telefono||'').includes(q))) return false;
     return true;
   }).sort((a,b)=>(a.proximaAccion?.fecha||'9999').localeCompare(b.proximaAccion?.fecha||'9999'));
+  const tab = vistaVend==='tablero';
+  $('listaVend').style.display = tab ? 'none' : '';
+  $('tableroVend').style.display = tab ? '' : 'none';
+  if(tab){ $('tableroVend').innerHTML = tableroVend(arr); return; }
   $('listaVend').innerHTML = arr.length ? arr.map(leadCard).join('') : '<div style="grid-column:1/-1">'+vacio('No hay vendedores con este filtro.')+'</div>';
+}
+
+/* ---------- tablero: Seguimiento · Pipeline · Captación activa ---------- */
+let vistaVend = (()=>{ try{ return localStorage.getItem('gamma-vista-vend')==='tablero' ? 'tablero' : 'lista'; }catch(e){ return 'lista'; } })();
+const COLS_VEND = [
+  {k:'seguimiento', t:'Seguimiento', est:['nuevo','cadencia','seguimiento'], hint:'Contactos que se están trabajando'},
+  {k:'pipeline', t:'Pipeline', est:['cita'], hint:'Con cita concertada'},
+  {k:'captacion', t:'Captación activa', est:['captado'], hint:'Encargo conseguido'}
+];
+const colDeLead = l => { const c = COLS_VEND.find(c=>c.est.includes(l.estado)); return c ? c.k : null; };
+function setVistaVend(v){ vistaVend = v; try{ localStorage.setItem('gamma-vista-vend', v); }catch(e){} renderVendedores(); }
+function kCard(l){
+  const i = COLS_VEND.findIndex(c=>c.k===colDeLead(l)), prev = COLS_VEND[i-1], next = COLS_VEND[i+1];
+  let h = leadCard(l).replace('<div class="lead ', '<div draggable="true" ondragstart="kStart(event,\''+l.id+'\')" class="lead kc ');
+  const btn = (c,txt) => '<button class="btn sm" onclick="event.stopPropagation();moverLead(\''+l.id+'\',\''+c.k+'\')">'+txt+'</button>';
+  return h.slice(0,-6) + '<div class="kmv">'+(prev?btn(prev,'◀ '+prev.t):'')+(next?btn(next,next.t+' ▶'):'')+'</div></div>';
+}
+function tableroVend(arr){
+  const cols = COLS_VEND.map(c=>{
+    const ls = arr.filter(l=>c.est.includes(l.estado));
+    return '<div class="kcol" ondragover="kOver(event)" ondragleave="kLeave(event)" ondrop="kDrop(event,\''+c.k+'\')"><div class="kh"><b>'+c.t+'</b><span class="kn">'+ls.length+'</span></div><div class="kt">'+c.hint+'</div>'+(ls.map(kCard).join('')||'<div class="kvacio">Sin fichas. Arrastra una aquí.</div>')+'</div>';
+  }).join('');
+  const arch = state.vendedores.filter(l=>l.estado==='descartado'||l.estado==='baja').length;
+  return '<div class="kanban">'+cols+'</div>'+(arch?'<div class="note" style="margin-top:12px">'+arch+' leads archivados (descartados o no contactar) no se muestran en el tablero.</div>':'');
+}
+function kStart(e,id){ e.dataTransfer.setData('text/plain', id); e.dataTransfer.effectAllowed='move'; }
+function kOver(e){ e.preventDefault(); e.currentTarget.classList.add('over'); }
+function kLeave(e){ e.currentTarget.classList.remove('over'); }
+function kDrop(e,dest){ e.preventDefault(); e.currentTarget.classList.remove('over'); moverLead(e.dataTransfer.getData('text/plain'), dest); }
+function moverLead(id, dest){
+  const l = state.vendedores.find(x=>x.id===id); if(!l) return;
+  const origen = colDeLead(l); if(!origen || origen===dest) return;
+  const D = COLS_VEND.find(c=>c.k===dest), O = COLS_VEND.find(c=>c.k===origen), n = l.nombre||'este lead';
+  const fin = (accion, notas)=>{ pushHist(l, yo(), accion, notas||''); saveVend(); renderAll(); toast(n+': '+D.t); };
+  if(dest==='pipeline' && origen==='seguimiento'){
+    const prog = (l.citas||[]).filter(c=>c.estado==='programada').sort((a,b)=>(a.fecha+a.hora).localeCompare(b.fecha+b.hora))[0];
+    if(!prog){
+      if(!l.recibidoEn){ toast('Guarda primero la ficha con el permiso'); return; }
+      if(!permisoVigente(l)){ toast(motivoBloqueo(l)); return; }
+      openLeadModal(id); selOpt('cita'); toast('Para pasar a Pipeline hay que concertar la cita');
+      return;
+    }
+    l.estado = 'cita'; l.pausada = false;
+    l.proximaAccion = {texto:'Cita'+(prog.hora?' a las '+prog.hora:'')+(prog.lugar?' — '+prog.lugar:''), fecha:prog.fecha, responsable:'Horacio'};
+    return fin('Pasa a Pipeline', 'Cita del '+fmtDate(prog.fecha));
+  }
+  if(dest==='captacion'){
+    if(!confirm('¿Registrar la captación de '+n+'? Confirma que ha firmado el encargo.')) return;
+    l.estado = 'captado'; l.captadoEn = todayISO(); l.proximaAccion = null; l.pausada = false;
+    borrarEventosLead(l);
+    return fin('Captación lograda', 'Desde '+O.t);
+  }
+  if(!confirm('¿Devolver a '+n+' a '+D.t+'? Quedará anotado en el historial.')) return;
+  l.estado = dest==='pipeline' ? 'cita' : 'seguimiento';
+  l.captadoEn = null; l.pausada = false;
+  l.proximaAccion = {texto:'Revisar el lead devuelto desde '+O.t+' a '+D.t, fecha:todayISO(), responsable:'Horacio'};
+  fin('Devuelto a '+D.t, 'Desde '+O.t);
 }
 const ESTADOS = {nuevo:'Nuevo', cadencia:'En cadencia', seguimiento:'Seguimiento', cita:'Cita', captado:'Captado', descartado:'Descartado (archivado)', baja:'No contactar'};
 function leadCard(l){
@@ -1977,6 +2113,10 @@ async function init(){
     $('main').prepend(b);
   }
   renderAll();
+  ultimoRefresco = Date.now();
+  urgDesdeHash();
+  document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') refrescarDatos(false); });
+  window.addEventListener('focus', ()=>refrescarDatos(false));
   if(migrados) toast(migrados+' leads anteriores (sin permiso) archivados en el estudio de mercado');
   setInterval(()=>{ if($('v-hoy').classList.contains('on') && !$('overlay').classList.contains('on')) renderHoy(); }, 60000);
 }
