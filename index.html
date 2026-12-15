@@ -349,7 +349,7 @@ body{background:#edf0f6;}
   <aside class="side">
     <div class="brand"><div class="logo-plate"><img class="logo-img" alt="ByZafiro Real Estate Resources"></div><div class="bt"><h1>GammaByZ</h1><span>Sistema comercial</span></div></div>
     <nav class="nav" id="nav"></nav>
-    <div class="side-foot">Datos compartidos en Google Sheets.<br>Cecilia y Horacio ven lo mismo.<br><span style="opacity:.6">Versión 15 dic (2) · matriz y guía</span></div>
+    <div class="side-foot">Datos compartidos en Google Sheets.<br>Cecilia y Horacio ven lo mismo.<br><span style="opacity:.6">Versión 15 dic (3) · fuegos artificiales</span></div>
   </aside>
 
   <main class="main" id="main">
@@ -1545,6 +1545,31 @@ function mzQuitar(x, comp){
   mzPost({action:'matriz_quitar', hoja:comp?'demanda':'seguimiento', clave:x.mz.clave}).catch(()=>toast('Borrado en Gamma, pero no en la matriz: quita allí la fila a mano'));
 }
 
+/* ---------- fuegos artificiales al pasar de Pipeline a Captación activa ---------- */
+function fuegosArtificiales(){
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches || document.getElementById('fuegos')) return;
+  const c = document.createElement('canvas'), x = c.getContext('2d'), r = Math.min(devicePixelRatio||1, 2), W = innerWidth, H = innerHeight;
+  c.id = 'fuegos'; c.width = W*r; c.height = H*r; c.setAttribute('aria-hidden','true');
+  c.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;z-index:400;pointer-events:none';
+  document.body.appendChild(c); x.scale(r, r);
+  const COL = ['#1b6fd1','#4aa3f5','#d9ae45','#f2cf6b','#22b3bd','#e0568f','#37a56a'], DUR = 3800, ini = performance.now();
+  const cohetes = Array.from({length:9}, (_,i)=>({t:i*270, x:W*(.14+.72*Math.random()), y:H*(.14+.34*Math.random()), col:COL[i%COL.length], roto:false}));
+  let chispas = [], antes = ini;
+  (function paso(ahora){
+    const t = ahora-ini, dt = Math.min(40, Math.max(0, ahora-antes))/16.7; antes = ahora;
+    x.clearRect(0, 0, W, H);
+    cohetes.forEach(k=>{
+      const s = (t-k.t)/520; if(s<0 || k.roto) return;
+      if(s<1){ const y = H-(H-k.y)*(1-(1-s)*(1-s)); x.globalAlpha=.9; x.strokeStyle=k.col; x.lineWidth=2.5; x.beginPath(); x.moveTo(k.x,y+20); x.lineTo(k.x,y); x.stroke(); return; }
+      k.roto = true;
+      for(let i=0;i<64;i++){ const a=Math.PI*2*i/64, v=(2.2+Math.random()*4.2); chispas.push({x:k.x, y:k.y, vx:Math.cos(a)*v, vy:Math.sin(a)*v, v:1, d:.011+Math.random()*.009, col:Math.random()<.25?'#f2cf6b':k.col}); }
+    });
+    chispas.forEach(p=>{ p.vx*=Math.pow(.972,dt); p.vy=p.vy*Math.pow(.972,dt)+.055*dt; p.x+=p.vx*dt; p.y+=p.vy*dt; p.v-=p.d*dt; if(p.v>0){ x.globalAlpha=p.v; x.fillStyle=p.col; x.beginPath(); x.arc(p.x,p.y,1.2+2*p.v,0,7); x.fill(); } });
+    chispas = chispas.filter(p=>p.v>0);
+    if(t<DUR || (chispas.length && t<DUR+1500)) requestAnimationFrame(paso); else c.remove();
+  })(ini);
+}
+
 /* ---------- tablero: Seguimiento · Pipeline · Captación activa ---------- */
 let vistaVend = (()=>{ try{ return localStorage.getItem('gamma-vista-vend')==='tablero' ? 'tablero' : 'lista'; }catch(e){ return 'lista'; } })();
 const COLS_VEND = [
@@ -1593,6 +1618,7 @@ function moverLead(id, dest){
     if(!confirm('¿Registrar la captación de '+n+'? Confirma que ha firmado el encargo.')) return;
     l.estado = 'captado'; l.captadoEn = todayISO(); l.proximaAccion = null; l.pausada = false;
     borrarEventosLead(l);
+    if(origen==='pipeline') fuegosArtificiales();
     return fin('Captación lograda', 'Desde '+O.t);
   }
   if(!confirm('¿Devolver a '+n+' a '+D.t+'? Quedará anotado en el historial.')) return;
@@ -1711,6 +1737,7 @@ function accionOposicion(){
 }
 function accionCaptar(){
   const l=curLead(); readLeadForm(l);
+  if(l.estado==='cita') fuegosArtificiales();
   l.estado='captado'; l.captadoEn=todayISO(); l.proximaAccion=null;
   pushHist(l, 'Horacio', 'Captación lograda', '');
   borrarEventosLead(l); saveVend(); closeModal(false); toast('Captación registrada. Enhorabuena al equipo.');
