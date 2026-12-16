@@ -349,7 +349,7 @@ body{background:#edf0f6;}
   <aside class="side">
     <div class="brand"><div class="logo-plate"><img class="logo-img" alt="ByZafiro Real Estate Resources"></div><div class="bt"><h1>GammaByZ</h1><span>Sistema comercial</span></div></div>
     <nav class="nav" id="nav"></nav>
-    <div class="side-foot">Datos compartidos en Google Sheets.<br>Cecilia y Horacio ven lo mismo.<br><span style="opacity:.6">Versión 15 dic (3) · fuegos artificiales</span></div>
+    <div class="side-foot">Datos compartidos en Google Sheets.<br>Cecilia y Horacio ven lo mismo.<br><span style="opacity:.6">Versión 16 dic · una sola matriz y calendario</span></div>
   </aside>
 
   <main class="main" id="main">
@@ -718,12 +718,12 @@ function abrirSelector(){
   if(!ov.dataset.cargado){
     const f = document.createElement('iframe'); f.id = 'toolFrame'; f.title = 'Selector de prospectos';
     f.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals');
-    f.srcdoc = textoSelector(); $('toolBody').appendChild(f); ov.dataset.cargado = '1';
+    f.srcdoc = selectorConectado(textoSelector()); $('toolBody').appendChild(f); ov.dataset.cargado = '1';
   }
   ov.classList.add('on'); document.body.style.overflow = 'hidden';
 }
-function cerrarHerramienta(){ $('toolOverlay').classList.remove('on'); document.body.style.overflow = ''; }
-function selectorEnPestana(){ window.open(URL.createObjectURL(new Blob([textoSelector()],{type:'text/html'})), '_blank'); }
+function cerrarHerramienta(){ $('toolOverlay').classList.remove('on'); document.body.style.overflow = ''; mzTrasSelector(); }
+function selectorEnPestana(){ window.open(URL.createObjectURL(new Blob([selectorConectado(textoSelector())],{type:'text/html'})), '_blank'); }
 function abrirHerramienta(id){
   const t = TOOLS.find(x=>x.id===id); if(!t) return;
   const url = (cfg().herramientas||{})[id] || '';
@@ -945,7 +945,8 @@ async function calUpsert(eventId, title, description, date, time){
     const res = await fetchWithRetry(APPSCRIPT_URL, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'},
       body: JSON.stringify({action:'calendar_upsert', eventId: eventId||null, title, description, date, time: time||'', durationMin: 60})}, 15000);
     const data = await res.json();
-    return data && data.eventId ? data.eventId : null;
+    if(data && data.eventId) return data.eventId;
+    toast('La cita no se ha apuntado en el calendario: '+((data&&data.error)||'respuesta no válida')); return null;
   }catch(e){ return null; }
 }
 async function calDelete(eventId){
@@ -959,7 +960,8 @@ async function syncCita(lead, cita){
   const id = await calUpsert(cita.eventId, 'Cita · '+(lead.nombre||'Lead')+hora+(cita.lugar?' — '+cita.lugar:''),
     'Cita con vendedor\nHora: '+(cita.hora||'por confirmar')+'\nLugar: '+(cita.lugar||'por confirmar')+'\nTeléfono: '+(lead.telefono||'-')+'\nZona: '+(lead.zona||'-')+'\nInmueble: '+(lead.tipoPrecio||'-'),
     cita.fecha, cita.hora);
-  if(id){ cita.eventId = id; saveVend(); }
+  const v = id && (state.vendedores.find(x=>x.id===lead.id)||lead), c = v && ((v.citas||[]).find(x=>x.id===cita.id)||cita);
+  if(id){ cita.eventId = c.eventId = id; cita.cal = c.cal = calNombre; saveVend(); }
   return !!id;
 }
 // Opcional (Ajustes): también el próximo paso de cada lead.
@@ -1356,6 +1358,7 @@ function renderVendedores(){
 const MZ_HOJA = {seguimiento:'SEGUIMIENTO', pipeline:'PIPELINE', captacion:'CAPTACIÓN ACTIVA', demanda:'DEMANDA ACTIVA'};
 const MZ_EJ = {v:'EJEMPLO-GAMMA-VENDEDOR', c:'EJEMPLO-GAMMA-COMPRADOR'};
 const MZ_RES = {contrato:'Contrato firmado', pendiente:'Decisión pendiente', segunda_reunion:'Segunda reunión agendada', descarte:'Descarte o pausa'};
+let mzNombre = '', calNombre = '';
 let mz = {k:'mirando', txt:'comprobando la conexión…'}, mzTimer = null, mzOcupado = false;
 const esEjemplo = x => !!(x && x.ejemplo);
 const reales = arr => arr.filter(x=>!esEjemplo(x));
@@ -1371,11 +1374,15 @@ function mzFallo(e){
 }
 async function mzPing(){
   if(soloLectura || !APPSCRIPT_URL){ mz = {k:'error', txt:'sin conexión'}; pintarMatriz(); return; }
-  try{ await mzPost({action:'matriz_ping'}); mz = {k:'ok', txt:'enlazada'}; pintarMatriz(); programarMatriz(); }
+  try{
+    const j = await mzPost({action:'matriz_ping'});
+    if(!(j.version>=3)){ const e = new Error('script anterior'); e.viejo = true; throw e; }
+    calNombre = j.calendario||''; mzNombre = j.matriz||''; mz = {k:'ok', txt:'enlazada'}; pintarMatriz(); mzAuto(true); citasAlCalendario();
+  }
   catch(e){ mzFallo(e); }
 }
 const MZ_GUIA = {
-  mzVend:'<b>Cómo se trabaja.</b> 1. Al empezar, pulsa «Sincronizar y revisar». 2. Rellena el permiso de las fichas nuevas antes de contactar. 3. Mueve las fichas aquí, no en el Selector: la matriz se actualiza sola. 4. Al terminar, vuelve a pulsar y mira que diga «Todo cuadra».<br>En la matriz no toques la columna Clave, los títulos ni los nombres de las hojas.',
+  mzVend:'<b>Cómo se trabaja.</b> 1. Gamma se sincroniza sola al abrirla y al cerrar el Selector; el botón sirve para comprobarlo. 2. Rellena el permiso de las fichas nuevas antes de contactar. 3. Mueve las fichas aquí: la matriz se actualiza sola. 4. Al terminar, vuelve a pulsar y mira que diga «Todo cuadra».<br>En la matriz no toques la columna Clave, los títulos ni los nombres de las hojas.',
   mzComp:'<b>Cómo se trabaja.</b> 1. Al empezar, pulsa «Sincronizar y revisar». 2. Añade compradores con «Nuevo comprador» o con una fila en DEMANDA ACTIVA. 3. Avanza la etapa desde su ficha: la matriz se actualiza sola. 4. Al terminar, vuelve a pulsar y mira que diga «Todo cuadra».<br>En la matriz no toques la columna Clave, los títulos ni los nombres de las hojas.'
 };
 let mzRev = (()=>{ try{ return JSON.parse(localStorage.getItem('gamma-mz-rev')||'null'); }catch(e){ return null; } })();
@@ -1393,16 +1400,17 @@ function pintarMatriz(){
   ['mzVend','mzComp'].forEach(id=>{
     const el = $(id); if(!el) return;
     const de = id==='mzVend' ? 'Las columnas salen de las hojas SEGUIMIENTO, PIPELINE y CAPTACIÓN ACTIVA.' : 'Los compradores salen de la hoja DEMANDA ACTIVA.';
-    el.innerHTML = '<div class="mzt"><i class="mzd '+mz.k+'"></i><span><b>Matriz '+esc(mz.txt)+'.</b> '+de+'</span></div><div class="mzb">'
+    el.innerHTML = '<div class="mzt"><i class="mzd '+mz.k+'"></i><span><b>Matriz '+esc(mz.txt)+(mz.k==='ok'&&mzNombre?' · '+esc(mzNombre):'')+'.</b> '+de+'</span></div><div class="mzb">'
       +'<button class="btn sm" '+(off?'disabled':'')+' onclick="sincronizarMatriz()">'+(mzOcupado?'Trabajando…':'Sincronizar y revisar')+'</button>'
       +(hay ? '<button class="btn sm bad" '+(off?'disabled':'')+' onclick="borrarEjemplo()">Borrar ejemplo</button>' : '<button class="btn sm" '+(off?'disabled':'')+' onclick="crearEjemplo()">Crear ejemplo</button>')+'</div>'
       +'<div class="mzr">'+mzResumen()+'</div>';
     $(id+'G').innerHTML = MZ_GUIA[id];
   });
 }
+const mzClaveOk = c => /^(https?:\/\/|N:|C:|EJEMPLO-)/i.test(c||'');
 function mzClave(x, comp){
-  if(x.mz && x.mz.clave) return x.mz.clave;
-  const u = comp ? '' : String(x.enlace||'').trim();
+  if(x.mz && mzClaveOk(x.mz.clave)) return x.mz.clave;
+  const e = String(x.enlace||'').trim(), u = comp ? '' : /^https?:\/\//i.test(e) ? e : /^www\./i.test(e) ? 'https://'+e : '';   // «nc» o un guion no son un enlace
   if(u) return u.replace(/\/+$/,'').toLowerCase();
   return (comp?'C:':'')+'N:'+String(x.nombre||'').trim().toLowerCase()+'|'+String(x.telefono||'').replace(/\s/g,'');
 }
@@ -1417,7 +1425,7 @@ const mzFirma = (x, comp) => mzHojaDe(x,comp)+'|'+Object.values(mzDatos(x,comp))
 function programarMatriz(){ clearTimeout(mzTimer); mzTimer = setTimeout(enviarMatriz, 1200); }
 function mzPendientes(){
   const pend = [];
-  state.vendedores.forEach(l=>{ if(l.nombre && (l.recibidoEn||l.mz) && mzHojaDe(l,false) && (!l.mz || l.mz.sig!==mzFirma(l,false))) pend.push([l.id,false]); });
+  state.vendedores.forEach(l=>{ if(l.nombre && (l.recibidoEn||l.mz) && mzHojaDe(l,false) && (!l.mz || !mzClaveOk(l.mz.clave) || l.mz.sig!==mzFirma(l,false))) pend.push([l.id,false]); });
   state.compradores.forEach(c=>{ if(c.nombre && (!c.mz || c.mz.sig!==mzFirma(c,true))) pend.push([c.id,true]); });
   return pend;
 }
@@ -1427,7 +1435,7 @@ async function mzEnviar(pend){
     for(const [id,comp] of pend){
       const x = (comp?state.compradores:state.vendedores).find(y=>y.id===id); if(!x) continue;
       const sig = mzFirma(x,comp), hoja = mzHojaDe(x,comp), clave = mzClave(x,comp);
-      await mzPost({action:'matriz_mover', hoja, clave, datos:{...mzDatos(x,comp), 'Fecha gestión':new Date().toLocaleString('es-ES')}});
+      await mzPost({action:'matriz_mover', hoja, clave, trab: !comp && !colDeLead(x) ? ESTADOS[x.estado] : '', datos:{...mzDatos(x,comp), 'Fecha gestión':new Date().toLocaleString('es-ES')}});
       const y = (comp?state.compradores:state.vendedores).find(z=>z.id===id);
       if(y){ y.mz = {clave, hoja, sig}; if(comp) co=true; else v=true; }
     }
@@ -1506,6 +1514,47 @@ function sincronizarMatriz(){
     const dif = mzRev.faltan.length + mzRev.dobles.length;
     toast((n.nuevos+n.comp+n.movidos ? n.nuevos+' vendedores y '+n.comp+' compradores nuevos'+(n.movidos?', '+n.movidos+' cambiados de columna':'')+'. ' : '')+(dif?'Hay diferencias: míralas junto a los botones':'Todo cuadra con la matriz'));
   });
+}
+// Citas futuras que todavía están en el calendario anterior (o que no llegaron a apuntarse): se pasan al actual.
+async function citasAlCalendario(){
+  let n = 0;
+  for(const l of state.vendedores.slice()) for(const c of (l.citas||[]).slice()){
+    if(esEjemplo(l) || c.estado!=='programada' || c.fecha<todayISO() || (c.eventId && c.cal===calNombre)) continue;
+    if(await syncCita(l, c)) n++; else return;
+  }
+  if(n) toast(n+(n===1?' cita apuntada':' citas apuntadas')+' en el calendario '+calNombre);
+}
+// Sin pulsar nada: al abrir Gamma, al volver a su pestaña y al cerrar el Selector.
+let mzUltAuto = 0;
+async function mzAuto(ya){
+  if(soloLectura || mz.k!=='ok') return;
+  if(mzOcupado || $('overlay').classList.contains('on')){ if(ya) setTimeout(()=>mzAuto(ya), 3000); return; }
+  if(!ya && Date.now()-mzUltAuto<60000) return;
+  mzUltAuto = Date.now(); mzOcupado = true; pintarMatriz();
+  try{
+    await mzEnviar(mzPendientes()); const n = await mzLeerYAplicar(); mzComparar(n.filas);
+    if(n.nuevos+n.comp+n.movidos) toast('De la matriz: '+(n.nuevos+n.comp)+' contactos nuevos'+(n.movidos?' y '+n.movidos+' cambiados de columna':''));
+  }catch(e){ mzFallo(e); }
+  finally{ mzOcupado = false; renderAll(); }
+}
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) setTimeout(()=>mzAuto(false), 2500); });
+// El Selector que se abre desde Gamma usa esta misma conexión: no pide dirección ni contraseña.
+function selectorConectado(html){
+  const extra = '(function(){ const U='+JSON.stringify(APPSCRIPT_URL)+';'
+    +'getConexion = async function(){ return {url:U, key:""}; };'
+    +'const carga = cargarDesdeMatriz;'
+    +'cargarDesdeMatriz = async function(){ await carga(); const ds = await dbGet("datasets","matriz_prospeccion"); if(!ds) return; const ya = ds.records.filter(r=>r.__cargada).map(r=>r.id); state.fisboUsed = [...new Set([...(state.fisboUsed||[]), ...ya])]; await saveState(); await updateProgress(); };'
+    +'window.gammaPendientes = async function(){ return Object.keys((await getMeta("syncQueue"))||{}).length; };'
+    +'window.addEventListener("load", function(){ const g=document.querySelector(".conn-grid"); if(g) g.style.display="none"; document.querySelectorAll(".conn-actions button").forEach(b=>{ if(/guardarConexion/.test(b.getAttribute("onclick")||"")) b.style.display="none"; });'
+    +'const m=document.getElementById("connMsg"); setTimeout(async function(){ try{ const j = await (await fetch(U+"?action=ping")).json(); if(!j.ok) throw 0; if(!state.activeFisboId || state.activeFisboId==="matriz_prospeccion") await cargarDesdeMatriz(); if(!/^✗/.test(m.textContent)) m.textContent="✓ Conectado a «"+j.matriz+"» a través de Gamma. No hace falta dirección ni contraseña."; procesarCola(false); }'
+    +'catch(e){ m.textContent="✗ Sin conexión con la matriz. Falta actualizar el script de Gamma a la versión del 16 de diciembre."; toast("Sin conexión con la matriz: falta actualizar el script de Gamma","error"); } }, 700); }); })();';
+  const i = html.lastIndexOf('</body>');
+  return html.slice(0,i)+'<script>'+extra+'<\/script>'+html.slice(i);
+}
+async function mzTrasSelector(){
+  const f = $('toolFrame'); if(!f) return;
+  try{ for(let i=0;i<20 && await f.contentWindow.gammaPendientes();i++) await new Promise(r=>setTimeout(r,700)); }catch(e){}
+  mzAuto(true);
 }
 function mzComparar(filas){
   const c = {seguimiento:0, pipeline:0, captacion:0, demanda:0}, veces = {}, nombre = {};
